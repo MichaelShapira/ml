@@ -2,7 +2,7 @@
 
 End-to-end recipe for serving Black Forest Labs' [FLUX.2-klein-9B](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B) behind an Amazon SageMaker **asynchronous** endpoint that supports both image generation and image manipulation.
 
-The notebook (`flux2-klein-sagemaker.ipynb`) drives the deployment. The `prepare_weights.py` script stages weights into S3 once. The `code/` directory holds the SageMaker source bundle.
+The `prepare_weights.py` script stages weights into S3 once. The `code/` directory holds the SageMaker source bundle. The driver notebook that created the FLUX.2 endpoint (`flux2-klein-sagemaker.ipynb`) has been removed; the booth's existing FLUX.2 endpoint config keeps working, and [Deploying](#deploying) explains how to get the notebook back from git history.
 
 ---
 
@@ -71,7 +71,6 @@ This shape fits async / batch workloads cleanly. If you need sub-second interact
 
 ```
 FLUX2-Klein-sagemaker/
-├── flux2-klein-sagemaker.ipynb     # Driver notebook
 ├── prepare_weights.py              # One-time weight-staging script
 ├── code/                           # Inference source bundle (per-deploy upload)
 │   ├── inference.py
@@ -83,7 +82,7 @@ FLUX2-Klein-sagemaker/
 
 ## Prereqs
 
-- A SageMaker execution role with S3 read/write on the default bucket, SNS publish to the topic referenced in the notebook, and `AmazonSageMakerFullAccess`.
+- A SageMaker execution role with S3 read/write on the default bucket, SNS publish to the notification topic, and `AmazonSageMakerFullAccess`.
 - `ml.g6e.2xlarge` quota in the target region. Don't downgrade to `ml.g6.*` (L4, 24 GB) — the offload swap requires enough VRAM for the largest single component (~18 GB transformer + activations).
 - A Hugging Face token with the EULA accepted on `black-forest-labs/FLUX.2-klein-9B`. Set `HF_TOKEN` before running the prep script.
 - An SNS topic for success / error notifications. Set its ARN as `FLUX2_SNS_TOPIC_ARN` before running the deploy cell.
@@ -115,16 +114,21 @@ Expected: ~33 GB across `model_index.json`, `scheduler/`, `text_encoder/`, `toke
 
 ## Deploying
 
-1. Open `flux2-klein-sagemaker.ipynb`. Sections 1–2 set up the SDK and configuration.
-2. Skip section 3 if the S3 prefix is already populated.
-3. Run section 4 to deploy. First deploy takes 8–12 minutes (image pull + `pip install diffusers` from source + ~33 GB EBS download).
-4. Run sections 6–8 for text-to-image, single-reference editing, and multi-reference generation demos.
+The booth's FLUX.2 endpoint config (`FluxAiBoot-g6e`, ml.g6e.2xlarge) already exists in the account. Start and stop it from the booth's **Admin → Endpoint** tab; nothing here needs to run for that.
+
+The driver notebook that created it was removed from the repository. To create a new FLUX.2 endpoint config, restore the notebook from git history:
+
+```bash
+git checkout a92bfe0 -- FLUX2-Klein-sagemaker/flux2-klein-sagemaker.ipynb
+```
+
+In the notebook, sections 1–2 set up the SDK and configuration, section 3 stages the weights (skip it if the S3 prefix is already populated), section 4 deploys (8–12 minutes the first time: image pull + `pip install diffusers` from source + ~33 GB EBS download), and sections 6–8 are text-to-image, single-reference editing and multi-reference demos.
 
 ---
 
 ## Redeploying after a code change
 
-This is the workflow that's now cheap. When you edit `code/inference.py`:
+This is the workflow that's now cheap. When you edit `code/inference.py`, in the restored notebook (see [Deploying](#deploying)):
 
 1. Skip section 3 (weights are unchanged).
 2. Re-run section 4. The SDK uploads only `sourcedir.tar.gz` (a few KB).
@@ -284,9 +288,12 @@ A plain re-deploy keeps the regions the stack already has. `--endpoint-regions n
 
 ## Cleanup
 
-```python
-predictor.delete_endpoint()
-sagemaker.Session().delete_model(model.name)
+Stop endpoints from the booth's **Admin → Endpoint** tab, or with the AWS CLI (the endpoint is named like its config):
+
+```bash
+aws sagemaker delete-endpoint --endpoint-name <config-name> --region <region>
 ```
+
+The endpoint configs and models stay, so the booth can start them again. Delete them only if you no longer want that config in the booth (`aws sagemaker delete-endpoint-config` and `aws sagemaker delete-model`).
 
 S3 objects under `flux2-klein-inputs/`, `flux2-klein-outputs/`, `flux2-klein-failures/` are not deleted automatically. Add a lifecycle rule on the default SageMaker bucket if you want them aged out. The `flux2-klein/weights/` prefix should be kept for as long as you might redeploy.
